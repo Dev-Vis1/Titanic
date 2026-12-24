@@ -47,6 +47,12 @@ Resources:
                 Action: s3:GetObject
                 Resource: !Sub '${Models.Arn}/models/*.joblib'
               - Effect: Allow
+                Action: [ec2:DescribeVpcs, ec2:DescribeSubnets]
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+              - Effect: Allow
                 Action: ecr:GetAuthorizationToken
                 Resource: '*'
               - Effect: Allow
