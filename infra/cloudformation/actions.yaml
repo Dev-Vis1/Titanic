@@ -47,7 +47,7 @@ Resources:
                 Action: s3:GetObject
                 Resource: !Sub '${Models.Arn}/models/*.joblib'
               - Effect: Allow
-                Action: [ec2:DescribeVpcs, ec2:DescribeSubnets, elasticloadbalancing:DescribeLoadBalancers]
+                Action: [ec2:DescribeSecurityGroups, ec2:DescribeVpcs, ec2:DescribeSubnets, elasticloadbalancing:DescribeLoadBalancers]
                 Resource: '*'
                 Condition:
                   StringEquals:
@@ -82,7 +82,15 @@ Resources:
                 Action: [ecs:RegisterTaskDefinition, ecs:DescribeTaskDefinition]
                 Resource: '*'
               - Effect: Allow
-                Action: [ecs:DeregisterTaskDefinition, ecs:TagResource, ecs:UntagResource, ecs:ListTagsForResource]
+                Action: ecs:DeregisterTaskDefinition
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+                  Bool:
+                    aws:ViaAWSService: 'true'
+              - Effect: Allow
+                Action: [ecs:TagResource, ecs:UntagResource, ecs:ListTagsForResource]
                 Resource:
                   - !Sub 'arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/titanic-demo-Task-*'
                   - !Ref ServiceArn
