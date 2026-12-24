@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Titanic HTTP demo on ARM64 Fargate
+Description: Titanic HTTPS demo on ARM64 Fargate
 Parameters:
   Vpc:
     Type: AWS::EC2::VPC::Id
@@ -14,7 +14,7 @@ Resources:
       GroupDescription: Public demo HTTP
       VpcId: !Ref Vpc
       SecurityGroupIngress:
-        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, SourcePrefixListId: pl-3b927c52}
   Backend:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -31,6 +31,29 @@ Resources:
       Scheme: internet-facing
       Subnets: !Ref Subnets
       SecurityGroups: [!GetAtt Front.GroupId]
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: Titanic Streamlit demo
+        Enabled: true
+        IPV6Enabled: true
+        HttpVersion: http2
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: Streamlit
+            DomainName: !GetAtt Balancer.DNSName
+            CustomOriginConfig:
+              OriginProtocolPolicy: http-only
+              HTTPPort: 80
+        DefaultCacheBehavior:
+          TargetOriginId: Streamlit
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+          # CachingDisabled and AllViewer preserve session and WebSocket headers.
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3
   Targets:
     Type: AWS::ElasticLoadBalancingV2::TargetGroup
     Properties:
@@ -50,6 +73,20 @@ Resources:
       Port: 80
       Protocol: HTTP
       DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: '403'
+            ContentType: text/plain
+            MessageBody: Forbidden
+  ViewerHost:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref Listener
+      Priority: 1
+      Conditions:
+        - Field: host-header
+          Values: [!GetAtt Distribution.DomainName]
+      Actions:
         - Type: forward
           TargetGroupArn: !Ref Targets
   Cluster:
@@ -92,7 +129,7 @@ Resources:
               awslogs-stream-prefix: web
   Service:
     Type: AWS::ECS::Service
-    DependsOn: Listener
+    DependsOn: ViewerHost
     Properties:
       Cluster: !Ref Cluster
       TaskDefinition: !Ref Task
@@ -112,7 +149,7 @@ Resources:
           TargetGroupArn: !Ref Targets
 Outputs:
   Url:
-    Value: !Sub http://${Balancer.DNSName}
+    Value: !Sub https://${Distribution.DomainName}
   LogGroup:
     Value: !Ref Logs
   TargetGroup:

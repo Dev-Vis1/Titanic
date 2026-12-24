@@ -1,4 +1,6 @@
 # Titanic survival classifier
+
+[Open the HTTPS demo](https://d113ceg6vlx25b.cloudfront.net/)
 Using machine learning to create a model that predicts which passengers survived the Titanic shipwreck
 
 ![Alt Text](https://github.com/Dev-Vis1/Titanic/blob/main/giphy.gif)
@@ -121,8 +123,13 @@ Desktop with Linux ARM64 support. No credentials belong in the repository.
 The two CloudFormation stacks use us-east-1 and the default VPC. Check that
 the first two default subnets by availability zone have internet gateway routes.
 
-The load balancer accepts public **HTTP only**. Use fictional profiles.
-For production, add an HTTPS listener with a certificate for your domain.
+The public endpoint uses the default CloudFront certificate and redirects
+HTTP to HTTPS. CloudFront disables caching and forwards viewer headers,
+cookies and query strings for Streamlit WebSockets. TLS ends at CloudFront.
+The origin connection uses HTTP. The load balancer permits only CloudFront
+origin-facing addresses and routes requests for this distribution's hostname.
+Use fictional profiles. The CloudFront prefix list ID is specific to us-east-1.
+Recreating the distribution changes its URL. Check the stack's Url output.
 One Linux ARM64 Fargate task runs with 0.5 vCPU and 1 GiB memory. Its public
 IP allows outbound access. Only the load balancer can connect to port 8501.
 The execution role pulls images and writes CloudWatch logs (seven days).
@@ -160,7 +167,7 @@ aws logs tail ($outputs | Where-Object OutputKey -eq LogGroup).OutputValue --sin
 
 ### Tear down
 
-The load balancer, Fargate, public IPv4 addresses, logs, storage and data
+CloudFront, the load balancer, Fargate, public IPv4 addresses, logs, storage and data
 transfer can incur charges. Closing the browser leaves AWS running.
 Deleting the service stack also deletes its logs.
 

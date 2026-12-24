@@ -67,6 +67,9 @@ Resources:
                 Action: cloudformation:UpdateStack
                 Resource: !Sub 'arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/titanic-demo/*'
               - Effect: Allow
+                Action: cloudfront:GetDistribution
+                Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/*'
+              - Effect: Allow
                 Action: iam:GetRole
                 Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/${ExecutionRole}'
               - Effect: Allow
