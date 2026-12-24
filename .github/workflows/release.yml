@@ -1,0 +1,70 @@
+name: Titanic CI/CD
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          cache: pip
+      - run: |
+          python -m pip install -r requirements.txt
+          python -m pip check
+          python -m unittest discover -s tests -v
+      - run: |
+          pipx run --spec cfn-lint==1.64.0 cfn-lint infra/cloudformation/*.yaml
+          docker compose config --quiet
+          docker build -t titanic:ci .
+
+  deploy:
+    needs: test
+    if: github.repository == 'Dev-Vis1/Titanic' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    concurrency:
+      group: titanic-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.TITANIC_ROLE }}
+          aws-region: us-east-1
+          role-session-name: titanic-${{ github.run_id }}
+      - name: Fetch and verify trusted model
+        env:
+          BUCKET: ${{ vars.TITANIC_BUCKET }}
+        run: |
+          hash=$(cat infra/cloudformation/model.sha256)
+          aws s3api get-object --bucket "$BUCKET" --key "models/$hash.joblib" artifacts/model.joblib
+          echo "$hash  artifacts/model.joblib" | sha256sum --check
+      - name: Build, test and push ARM64 release
+        run: python3 infra/cloudformation/publish.py
+      - name: Roll out image and verify service
+        run: |
+          aws cloudformation update-stack --stack-name titanic-demo --use-previous-template \
+            --capabilities CAPABILITY_IAM --parameters ParameterKey=Image,ParameterValue="$RELEASE_IMAGE" \
+            ParameterKey=Vpc,UsePreviousValue=true ParameterKey=Subnets,UsePreviousValue=true
+          aws cloudformation wait stack-update-complete --stack-name titanic-demo
+          url=$(aws cloudformation describe-stacks --stack-name titanic-demo --query "Stacks[0].Outputs[?OutputKey=='Url'].OutputValue | [0]" --output text)
+          curl -fsS --max-time 15 --retry 5 "$url/_stcore/health" | grep -qx ok
+          echo "Deployed $GITHUB_SHA to $url" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,7 @@
+**
+!requirements.txt
+!src/
+!src/titanic/
+!src/titanic/*.py
+!app/
+!app/main.py

@@ -1,0 +1,23 @@
+# Local inputs and generated models
+/Data/*
+!/Data/README.md
+/artifacts/*
+!/artifacts/.gitkeep
+# Local credentials
+.env
+.env.*
+.aws/
+.streamlit/secrets.toml
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+# Python and tools
+.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+.github/modernize/.runtime/
+/.venv-cfn/
