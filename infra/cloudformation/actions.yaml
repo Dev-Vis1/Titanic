@@ -47,7 +47,7 @@ Resources:
                 Action: s3:GetObject
                 Resource: !Sub '${Models.Arn}/models/*.joblib'
               - Effect: Allow
-                Action: [ec2:DescribeVpcs, ec2:DescribeSubnets]
+                Action: [ec2:DescribeVpcs, ec2:DescribeSubnets, elasticloadbalancing:DescribeLoadBalancers]
                 Resource: '*'
                 Condition:
                   StringEquals:
@@ -66,6 +66,9 @@ Resources:
               - Effect: Allow
                 Action: cloudformation:UpdateStack
                 Resource: !Sub 'arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/titanic-demo/*'
+              - Effect: Allow
+                Action: iam:GetRole
+                Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/${ExecutionRole}'
               - Effect: Allow
                 Action: iam:PassRole
                 Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/${ExecutionRole}'
