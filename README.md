@@ -219,3 +219,42 @@ To retire automation, disable the workflow, remove both repository variables
 and empty the model bucket after preserving any needed model versions.
 Before deleting titanic-demo-actions, verify no other roles depend on its
 account-wide GitHub OIDC provider. Then follow the service teardown above.
+
+## CloudWatch and cost monitoring
+
+[Open the dashboard](https://console.aws.amazon.com/cloudwatch/home?region=us-east-1#dashboards:name=titanic-demo-monitoring)
+with an authorized AWS session. The separate monitoring stack discovers
+the live resource names. Run from the repository root after provisioning
+or replacing the service. Set the BudgetName parameter default in the
+template to match an existing monthly USD cost budget if necessary.
+
+```powershell
+py -3.13 infra/cloudformation/monitor.py
+aws cloudwatch describe-alarms --region us-east-1 --alarm-name-prefix titanic-demo-monitoring --query 'MetricAlarms[].[AlarmName,StateValue]' --output table
+```
+
+| Alarm | Trigger |
+| --- | --- |
+| CPU / memory | At least 80% / 85% for five consecutive minutes |
+| Healthy targets | Below one or missing for three minutes |
+| Load balancer / target 5xx | Five or more errors per source in five minutes |
+| Actual spend | Account budget reaches 50%, 80% or 100% |
+| Forecast | Projected monthly spend reaches 100% |
+| Budget feed | Three missing hourly samples of actual spend |
+
+EventBridge invokes a read-only budget collector hourly. It publishes five
+custom metrics in Titanic/Budget. The dashboard shows account-wide AWS
+Budgets data, including other workloads. Billing can lag, and AWS may
+omit forecasts. Allow time for the first scheduled sample and evaluation.
+If the feed stays missing, inspect the /aws/lambda/titanic-demo-monitoring-budget
+log group. These alarms have no notification or shutdown actions. Existing
+AWS Budgets subscribers are managed separately.
+
+CloudWatch metrics, alarms, dashboard, Lambda and logs may incur charges.
+Delete monitoring before tearing down the service. The existing budget
+is independent of this stack.
+
+```powershell
+aws cloudformation delete-stack --region us-east-1 --stack-name titanic-demo-monitoring
+aws cloudformation wait stack-delete-complete --region us-east-1 --stack-name titanic-demo-monitoring
+```

@@ -1,0 +1,244 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Titanic operations and account budget monitoring without notification actions
+Parameters:
+  Cluster: {Type: String}
+  Service: {Type: String}
+  LoadBalancer: {Type: String}
+  TargetGroup: {Type: String}
+  Distribution: {Type: String}
+  BudgetName: {Type: String, Default: My Monthly Cost Budget}
+Resources:
+  ReaderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadBudgetPublishMetrics
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: budgets:ViewBudget
+                Resource: !Sub 'arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/${BudgetName}'
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: Titanic/Budget
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ReaderLogs.Arn
+  ReaderLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-budget'
+      RetentionInDays: 7
+  Reader:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-budget'
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt ReaderRole.Arn
+      Timeout: 45
+      Environment:
+        Variables:
+          ACCOUNT: !Ref AWS::AccountId
+          BUDGET: !Ref BudgetName
+      Code:
+        ZipFile: |
+          import os
+          import boto3
+
+          def handler(event, context):
+              budget = boto3.client("budgets", region_name="us-east-1").describe_budget(
+                  AccountId=os.environ["ACCOUNT"], BudgetName=os.environ["BUDGET"]
+              )["Budget"]
+              limit = float(budget["BudgetLimit"]["Amount"])
+              if limit <= 0 or budget["BudgetLimit"]["Unit"] != "USD" or budget["TimeUnit"] != "MONTHLY":
+                  raise ValueError("Expected a positive monthly USD budget")
+              spend = budget["CalculatedSpend"]
+              values = {"LimitUSD": limit}
+              for key in ("Actual", "Forecasted"):
+                  if key + "Spend" in spend:
+                      amount = float(spend[key + "Spend"]["Amount"])
+                      values[key + "USD"] = amount
+                      values[key + "Percent"] = amount * 100 / limit
+              boto3.client("cloudwatch").put_metric_data(
+                  Namespace="Titanic/Budget",
+                  MetricData=[{"MetricName": k, "Value": v} for k, v in values.items()]
+              )
+              return values
+  Schedule:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(1 hour)
+      Targets:
+        - Id: Budget
+          Arn: !GetAtt Reader.Arn
+  Permission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref Reader
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt Schedule.Arn
+  CPU:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-CPU'
+      Namespace: AWS/ECS
+      MetricName: CPUUtilization
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 5
+      Threshold: 80
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - {Name: ClusterName, Value: !Ref Cluster}
+        - {Name: ServiceName, Value: !Ref Service}
+  Memory:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-Memory'
+      Namespace: AWS/ECS
+      MetricName: MemoryUtilization
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 5
+      Threshold: 85
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - {Name: ClusterName, Value: !Ref Cluster}
+        - {Name: ServiceName, Value: !Ref Service}
+  NoHealthyTarget:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-NoHealthyTarget'
+      Namespace: AWS/ApplicationELB
+      MetricName: HealthyHostCount
+      Statistic: Minimum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      Dimensions:
+        - {Name: LoadBalancer, Value: !Ref LoadBalancer}
+        - {Name: TargetGroup, Value: !Ref TargetGroup}
+  TargetErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-TargetErrors'
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_Target_5XX_Count
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - {Name: LoadBalancer, Value: !Ref LoadBalancer}
+        - {Name: TargetGroup, Value: !Ref TargetGroup}
+  BalancerErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-BalancerErrors'
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_ELB_5XX_Count
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - {Name: LoadBalancer, Value: !Ref LoadBalancer}
+  Actual50:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-Actual50'
+      Namespace: Titanic/Budget
+      MetricName: ActualPercent
+      Statistic: Maximum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 50
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: missing
+  Actual80:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-Actual80'
+      Namespace: Titanic/Budget
+      MetricName: ActualPercent
+      Statistic: Maximum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 80
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: missing
+  Actual100:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-Actual100'
+      Namespace: Titanic/Budget
+      MetricName: ActualPercent
+      Statistic: Maximum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 100
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: missing
+  Forecast100:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-Forecast100'
+      Namespace: Titanic/Budget
+      MetricName: ForecastedPercent
+      Statistic: Maximum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 100
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: missing
+  BudgetFeedMissing:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-BudgetFeedMissing'
+      Namespace: Titanic/Budget
+      MetricName: ActualUSD
+      Statistic: SampleCount
+      Period: 3600
+      EvaluationPeriods: 3
+      Threshold: 0
+      ComparisonOperator: LessThanOrEqualToThreshold
+      TreatMissingData: breaching
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Ref AWS::StackName
+      DashboardBody: !Sub |
+        {"start":"-PT24H","periodOverride":"inherit","widgets":[
+          {"type":"alarm","x":0,"y":0,"width":24,"height":4,"properties":{"title":"Titanic | Service and monthly account budget","alarms":["${CPU.Arn}","${Memory.Arn}","${NoHealthyTarget.Arn}","${TargetErrors.Arn}","${BalancerErrors.Arn}","${Actual50.Arn}","${Actual80.Arn}","${Actual100.Arn}","${Forecast100.Arn}","${BudgetFeedMissing.Arn}"]}},
+          {"type":"metric","x":0,"y":4,"width":12,"height":6,"properties":{"title":"Account budget | USD this month","metrics":[["Titanic/Budget","ActualUSD"],["Titanic/Budget","ForecastedUSD"],["Titanic/Budget","LimitUSD"]],"stat":"Maximum","region":"${AWS::Region}","period":3600,"view":"singleValue","setPeriodToTimeRange":false}},
+          {"type":"metric","x":12,"y":4,"width":12,"height":6,"properties":{"title":"Account budget | Percent used and projected","metrics":[["Titanic/Budget","ActualPercent"],["Titanic/Budget","ForecastedPercent"]],"stat":"Maximum","region":"${AWS::Region}","period":3600,"view":"timeSeries","annotations":{"horizontal":[{"value":50},{"value":80},{"value":100}]}}},
+          {"type":"metric","x":0,"y":10,"width":12,"height":6,"properties":{"title":"Fargate | Utilization (%)","metrics":[["AWS/ECS","CPUUtilization","ClusterName","${Cluster}","ServiceName","${Service}"],["AWS/ECS","MemoryUtilization","ClusterName","${Cluster}","ServiceName","${Service}"]],"stat":"Average","region":"${AWS::Region}","period":300,"view":"timeSeries"}},
+          {"type":"metric","x":12,"y":10,"width":12,"height":6,"properties":{"title":"Targets | Minimum healthy count","metrics":[["AWS/ApplicationELB","HealthyHostCount","LoadBalancer","${LoadBalancer}","TargetGroup","${TargetGroup}"]],"stat":"Minimum","region":"${AWS::Region}","period":300,"view":"timeSeries"}},
+          {"type":"metric","x":0,"y":16,"width":12,"height":6,"properties":{"title":"HTTP 5xx | Count per five minutes","metrics":[["AWS/ApplicationELB","HTTPCode_Target_5XX_Count","LoadBalancer","${LoadBalancer}","TargetGroup","${TargetGroup}"],["AWS/ApplicationELB","HTTPCode_ELB_5XX_Count","LoadBalancer","${LoadBalancer}"]],"stat":"Sum","region":"${AWS::Region}","period":300,"view":"timeSeries"}},
+          {"type":"metric","x":12,"y":16,"width":12,"height":6,"properties":{"title":"CloudFront | Requests per five minutes","metrics":[["AWS/CloudFront","Requests","DistributionId","${Distribution}","Region","Global"]],"stat":"Sum","region":"${AWS::Region}","period":300,"view":"timeSeries"}}
+        ]}
+Outputs:
+  DashboardUrl:
+    Value: !Sub 'https://console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=${Dashboard}'
+  ReaderName:
+    Value: !Ref Reader
